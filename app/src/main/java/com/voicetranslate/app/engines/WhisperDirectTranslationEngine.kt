@@ -8,6 +8,7 @@ import com.voicetranslate.app.core.TranslationResult
 class WhisperDirectTranslationEngine : TranslationEngine {
 
     override val type: TranslationEngineType = TranslationEngineType.WHISPER_DIRECT
+    override val isLoaded: Boolean = false
 
     override suspend fun initialize(
         source: SupportedLanguage,

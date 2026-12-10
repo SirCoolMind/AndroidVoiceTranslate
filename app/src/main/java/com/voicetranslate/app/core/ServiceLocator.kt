@@ -9,11 +9,13 @@ class AppContainer(context: Context) {
     val settingsRepository = SettingsRepository(context)
     val modelManager = ModelManager(context)
     val transcriptStore = TranscriptStore()
+    val apiLogStore = ApiLogStore(context)
     val pipeline = TranslationPipeline(
         context = context,
         settingsRepository = settingsRepository,
         modelManager = modelManager,
-        transcriptStore = transcriptStore
+        transcriptStore = transcriptStore,
+        apiLogStore = apiLogStore
     )
     val benchmarkRunner = BenchmarkRunner(
         context = context,

@@ -11,6 +11,8 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,13 +26,12 @@ import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,11 +51,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#0D1117")),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#151B24"))
+        )
         if (intent?.getBooleanExtra(EXTRA_RUN_BENCHMARK, false) == true) {
             autoBenchmarkTrigger.intValue++
         }
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            VoiceTranslateTheme {
                 MainAppShell(
                     viewModel = viewModel,
                     benchmarkTriggerCount = autoBenchmarkTrigger.intValue,
@@ -143,7 +148,9 @@ class MainActivity : ComponentActivity() {
         val pipelineState by viewModel.pipelineState.collectAsState()
         val modelStates by viewModel.modelStates.collectAsState()
         val transcripts by viewModel.transcripts.collectAsState()
+        val apiLogs by viewModel.apiLogs.collectAsState()
         val benchmarkState by viewModel.benchmarkState.collectAsState()
+        val runtimeSnapshot by viewModel.runtimeSnapshot.collectAsState()
 
         var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -203,13 +210,18 @@ class MainActivity : ComponentActivity() {
         }
 
         Scaffold(
+            containerColor = StudioTokens.BgCanvas,
             topBar = {
                 TopAppBar(
-                    title = { Text("VoiceTranslate Overlay") }
+                    title = { Text("VoiceTranslate Overlay") },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = StudioTokens.BgCanvas,
+                        titleContentColor = StudioTokens.TextPrimary
+                    )
                 )
             },
             bottomBar = {
-                NavigationBar {
+                NavigationBar(containerColor = StudioTokens.BgSurface) {
                     NavigationBarItem(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
@@ -242,6 +254,7 @@ class MainActivity : ComponentActivity() {
                     0 -> ControlScreen(
                         settings = settings,
                         pipelineState = pipelineState,
+                        runtimeSnapshot = runtimeSnapshot,
                         modelStates = modelStates,
                         onStartOverlay = {
                             onRequestStartOverlay(
@@ -270,6 +283,7 @@ class MainActivity : ComponentActivity() {
 
                     2 -> HistoryScreen(
                         transcripts = transcripts,
+                        apiLogs = apiLogs,
                         viewModel = viewModel
                     )
 

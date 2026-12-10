@@ -79,9 +79,36 @@ enum class TranslationEngineType(
         description = "Single-pass speech-to-English using Whisper (skips separate translator)."
     ),
     ON_DEVICE_LLM(
-        displayName = "On-Device LLM (MediaPipe)",
+        displayName = "Local / LAN LLM (Slang & Casual)",
         shortName = "Local LLM",
-        description = "Gemma/Qwen .task model for natural slang & casual speech."
+        description = "MediaPipe .task or LM Studio / Ollama / Custom API for natural idol slang & swearing."
+    )
+}
+
+enum class LlmBackend(
+    val displayName: String,
+    val shortLabel: String,
+    val defaultBaseUrl: String
+) {
+    ON_DEVICE_MEDIAPIPE(
+        displayName = "On-Device MediaPipe (.task)",
+        shortLabel = "MediaPipe",
+        defaultBaseUrl = ""
+    ),
+    LM_STUDIO(
+        displayName = "LM Studio API (LAN / USB)",
+        shortLabel = "LM Studio",
+        defaultBaseUrl = "http://127.0.0.1:1234/v1"
+    ),
+    OLLAMA(
+        displayName = "Ollama API (LAN / USB)",
+        shortLabel = "Ollama",
+        defaultBaseUrl = "http://127.0.0.1:11434/v1"
+    ),
+    CUSTOM_API(
+        displayName = "Custom OpenAI-Compatible API",
+        shortLabel = "Custom API",
+        defaultBaseUrl = "http://127.0.0.1:1234/v1"
     )
 }
 
@@ -124,6 +151,25 @@ data class TranscriptEntry(
     val audioSource: AudioSourceMode
 )
 
+data class SubtitleItem(
+    val id: Long,
+    val originalText: String,
+    val romanizedText: String,
+    val translatedText: String,
+    val sttLatencyMs: Long,
+    val translationLatencyMs: Long
+)
+
+data class RuntimeResourceSnapshot(
+    val sttName: String = "",
+    val sttIsOn: Boolean = false,
+    val trName: String = "",
+    val trIsOn: Boolean = false,
+    val trBadgeDetail: String = "",
+    val anyLocalModelLoaded: Boolean = false,
+    val appRamMb: Int = 0
+)
+
 data class AppSettings(
     val sourceLanguage: SupportedLanguage = SupportedLanguage.KOREAN,
     val targetLanguage: SupportedLanguage = SupportedLanguage.ENGLISH,
@@ -136,5 +182,12 @@ data class AppSettings(
     val showRomanization: Boolean = true,
     val showLatencyBadge: Boolean = true,
     val overlayFontSizeSp: Float = 17f,
-    val overlayOpacity: Float = 0.84f
+    val overlayOpacity: Float = 0.84f,
+    val overlayWidthDp: Int = 350,
+    val overlayHeightDp: Int = 220,
+    val llmBackend: LlmBackend = LlmBackend.ON_DEVICE_MEDIAPIPE,
+    val llmApiBaseUrl: String = "http://127.0.0.1:1234/v1",
+    val llmApiModel: String = "",
+    val llmApiKey: String = "",
+    val llmUncensoredSlang: Boolean = true
 )

@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
@@ -28,6 +29,8 @@ import com.voicetranslate.app.core.AppContainer
 import com.voicetranslate.app.core.AppSettings
 import com.voicetranslate.app.core.AudioSourceMode
 import com.voicetranslate.app.ui.MainActivity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
@@ -40,6 +43,7 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
     private lateinit var container: AppContainer
     private var overlayView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var isClickThroughLocked = false
 
     override fun onCreate() {
         super.onCreate()
@@ -57,6 +61,10 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
                 container.pipeline.stopSession()
                 stopSelf()
                 return START_NOT_STICKY
+            }
+
+            ACTION_UNLOCK -> {
+                setOverlayLocked(false)
             }
 
             ACTION_START -> {
@@ -84,7 +92,7 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
                 ServiceCompat.startForeground(
                     this,
                     NOTIFICATION_ID,
-                    buildNotification(),
+                    buildNotification(locked = isClickThroughLocked),
                     fgsType
                 )
 
@@ -97,23 +105,38 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
                     container.pipeline.switchAudioSource(AudioSourceMode.MICROPHONE)
                 }
 
-                attachOverlayIfNeeded()
-                container.pipeline.startOverlaySession()
+                lifecycleScope.launch {
+                    val initialSettings = container.settingsRepository.settingsFlow.first()
+                    attachOverlayIfNeeded(initialSettings)
+                    container.pipeline.startOverlaySession()
+                }
             }
         }
 
         return START_STICKY
     }
 
-    private fun attachOverlayIfNeeded() {
+    private fun dpToPx(dp: Int): Int =
+        (dp * resources.displayMetrics.density).roundToInt()
+
+    private fun pxToDp(px: Int): Int =
+        (px / resources.displayMetrics.density).roundToInt()
+
+    private fun attachOverlayIfNeeded(initialSettings: AppSettings) {
         if (overlayView != null) return
 
-        val screenWidth = resources.displayMetrics.widthPixels
-        val initialWidth = (screenWidth * 0.90f).roundToInt()
+        val dm = resources.displayMetrics
+        val minWidthPx = dpToPx(240)
+        val maxWidthPx = (dm.widthPixels * 0.98f).roundToInt()
+        val minHeightPx = dpToPx(130)
+        val maxHeightPx = (dm.heightPixels * 0.78f).roundToInt()
+
+        val initialWidth = dpToPx(initialSettings.overlayWidthDp).coerceIn(minWidthPx, maxWidthPx)
+        val initialHeight = dpToPx(initialSettings.overlayHeightDp).coerceIn(minHeightPx, maxHeightPx)
 
         val params = WindowManager.LayoutParams(
             initialWidth,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            initialHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -121,7 +144,7 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = 0
-            y = 180
+            y = dpToPx(64)
         }
 
         val view = ComposeView(this).apply {
@@ -130,7 +153,7 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
             setContent {
                 val pipelineState by container.pipeline.state.collectAsState()
                 val settings by container.settingsRepository.settingsFlow.collectAsState(
-                    initial = AppSettings()
+                    initial = initialSettings
                 )
                 OverlaySubtitleCard(
                     pipelineState = pipelineState,
@@ -140,6 +163,29 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
                         params.y += dy.roundToInt()
                         runCatching { windowManager.updateViewLayout(this, params) }
                     },
+                    onResize = { dx, dy ->
+                        params.width = (params.width + dx.roundToInt()).coerceIn(minWidthPx, maxWidthPx)
+                        params.height = (params.height + dy.roundToInt()).coerceIn(minHeightPx, maxHeightPx)
+                        runCatching { windowManager.updateViewLayout(this, params) }
+                    },
+                    onResizeEnd = {
+                        val wDp = pxToDp(params.width)
+                        val hDp = pxToDp(params.height)
+                        lifecycleScope.launch {
+                            container.settingsRepository.update {
+                                it.copy(overlayWidthDp = wDp, overlayHeightDp = hDp)
+                            }
+                        }
+                    },
+                    onFontDelta = { delta ->
+                        lifecycleScope.launch {
+                            container.settingsRepository.update {
+                                it.copy(overlayFontSizeSp = (it.overlayFontSizeSp + delta).coerceIn(13f, 26f))
+                            }
+                        }
+                    },
+                    onClear = { container.pipeline.clearSubtitles() },
+                    onToggleLock = { setOverlayLocked(!isClickThroughLocked) },
                     onTogglePause = { container.pipeline.togglePause() },
                     onSwitchAudioSource = {
                         val next = if (settings.audioSource == AudioSourceMode.INTERNAL_AUDIO) {
@@ -167,9 +213,28 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
         windowManager.addView(view, params)
     }
 
+    private fun setOverlayLocked(locked: Boolean) {
+        isClickThroughLocked = locked
+        container.pipeline.setLocked(locked)
+        val params = layoutParams
+        val view = overlayView
+        if (params != null && view != null) {
+            params.flags = if (locked) {
+                params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            } else {
+                params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            }
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(NOTIFICATION_ID, buildNotification(locked))
+    }
+
     override fun onDestroy() {
         overlayView?.let { runCatching { windowManager.removeView(it) } }
         overlayView = null
+        layoutParams = null
+        isClickThroughLocked = false
         container.pipeline.stopSession()
         super.onDestroy()
     }
@@ -186,7 +251,7 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(locked: Boolean): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -207,11 +272,34 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("VoiceTranslate Overlay Active")
-            .setContentText("Translating live audio into floating subtitles")
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(
+                if (locked) "VoiceTranslate Overlay (Locked)" else "VoiceTranslate Overlay Active"
+            )
+            .setContentText(
+                if (locked) {
+                    "Click-through lock enabled — tap Unlock to interact with overlay"
+                } else {
+                    "Translating live audio into floating subtitles"
+                }
+            )
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openPending)
+
+        if (locked) {
+            val unlockIntent = Intent(this, TranslationOverlayService::class.java).apply {
+                action = ACTION_UNLOCK
+            }
+            val unlockPending = PendingIntent.getService(
+                this,
+                2,
+                unlockIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(android.R.drawable.ic_lock_idle_lock, "Unlock", unlockPending)
+        }
+
+        return builder
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPending)
             .setOngoing(true)
             .build()
@@ -222,6 +310,7 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
         private const val NOTIFICATION_ID = 1001
         const val ACTION_START = "com.voicetranslate.app.ACTION_START"
         const val ACTION_STOP = "com.voicetranslate.app.ACTION_STOP"
+        const val ACTION_UNLOCK = "com.voicetranslate.app.ACTION_UNLOCK"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_PROJECTION_DATA = "extra_projection_data"
 
@@ -240,6 +329,11 @@ class TranslationOverlayService : LifecycleService(), SavedStateRegistryOwner {
         fun createStopIntent(context: Context): Intent =
             Intent(context, TranslationOverlayService::class.java).apply {
                 action = ACTION_STOP
+            }
+
+        fun createUnlockIntent(context: Context): Intent =
+            Intent(context, TranslationOverlayService::class.java).apply {
+                action = ACTION_UNLOCK
             }
     }
 }

@@ -7,6 +7,7 @@ data class TranslationResult(
 
 interface TranslationEngine {
     val type: TranslationEngineType
+    val isLoaded: Boolean
 
     suspend fun initialize(source: SupportedLanguage, target: SupportedLanguage): Result<Unit>
 

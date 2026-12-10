@@ -2,6 +2,7 @@ package com.voicetranslate.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -70,9 +71,8 @@ fun ModelsScreen(
     ) {
         item {
             Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer
-                ),
+                colors = CardDefaults.cardColors(containerColor = StudioTokens.BgElevated),
+                border = BorderStroke(1.dp, StudioTokens.BorderSubtle),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -167,7 +167,8 @@ private fun ModelCard(
 ) {
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+        colors = CardDefaults.cardColors(containerColor = StudioTokens.BgSurface),
+        border = BorderStroke(1.dp, StudioTokens.BorderSubtle)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(

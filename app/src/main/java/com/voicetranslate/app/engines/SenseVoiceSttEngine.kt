@@ -22,8 +22,12 @@ class SenseVoiceSttEngine(
     override val type: SttEngineType = SttEngineType.SENSE_VOICE
 
     private val mutex = Mutex()
+    @Volatile
     private var recognizer: OfflineRecognizer? = null
     private var configuredLanguage: String? = null
+
+    override val isLoaded: Boolean
+        get() = recognizer != null
 
     override suspend fun initialize(
         language: SupportedLanguage,

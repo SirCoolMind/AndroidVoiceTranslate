@@ -22,8 +22,12 @@ class WhisperSttEngine(
 ) : SttEngine {
 
     private val mutex = Mutex()
+    @Volatile
     private var recognizer: OfflineRecognizer? = null
     private var configuredKey: String? = null
+
+    override val isLoaded: Boolean
+        get() = recognizer != null
 
     private val modelId: String
         get() = when (type) {

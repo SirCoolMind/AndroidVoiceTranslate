@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
@@ -23,6 +24,7 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 sealed interface ModelState {
@@ -55,7 +57,9 @@ class ModelManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val modelsRoot = File(context.filesDir, "models").apply { mkdirs() }
-    private val activeJobs = mutableMapOf<String, Job>()
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -146,6 +150,9 @@ class ModelManager(private val context: Context) {
         val url = overrideUrl?.takeIf { it.isNotBlank() } ?: spec.downloadUrl ?: return
 
         activeJobs[modelId]?.cancel()
+        activeCalls.remove(modelId)?.cancel()
+        cancelledIds.remove(modelId)
+
         val job = scope.launch {
             val targetDir = modelDir(modelId)
             val tempFile = File(context.cacheDir, "${modelId}_download.tmp")
@@ -153,7 +160,9 @@ class ModelManager(private val context: Context) {
                 updateState(modelId, ModelState.Downloading(0f, 0f, 0f))
 
                 val request = Request.Builder().url(url).build()
-                httpClient.newCall(request).execute().use { response ->
+                val call = httpClient.newCall(request)
+                activeCalls[modelId] = call
+                call.execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IllegalStateException("HTTP ${response.code}: ${response.message}")
                     }
@@ -165,7 +174,7 @@ class ModelManager(private val context: Context) {
                     body.byteStream().use { input ->
                         FileOutputStream(tempFile).use { output ->
                             val buffer = ByteArray(64 * 1024)
-                            while (isActive) {
+                            while (isActive && !cancelledIds.contains(modelId)) {
                                 val read = input.read(buffer)
                                 if (read == -1) break
                                 output.write(buffer, 0, read)
@@ -193,7 +202,9 @@ class ModelManager(private val context: Context) {
                     }
                 }
 
-                if (!isActive) throw CancellationException("Cancelled")
+                if (!isActive || cancelledIds.contains(modelId)) {
+                    throw CancellationException("Cancelled")
+                }
 
                 targetDir.deleteRecursively()
                 targetDir.mkdirs()
@@ -213,8 +224,14 @@ class ModelManager(private val context: Context) {
                 updateState(modelId, inspectDiskState(spec))
             } catch (e: Exception) {
                 tempFile.delete()
-                updateState(modelId, ModelState.Error(e.message ?: "Download failed"))
+                if (cancelledIds.contains(modelId)) {
+                    updateState(modelId, inspectDiskState(spec))
+                } else {
+                    updateState(modelId, ModelState.Error(e.message ?: "Download failed"))
+                }
             } finally {
+                cancelledIds.remove(modelId)
+                activeCalls.remove(modelId)
                 activeJobs.remove(modelId)
             }
         }
@@ -222,8 +239,12 @@ class ModelManager(private val context: Context) {
     }
 
     fun cancelDownload(modelId: String) {
-        activeJobs[modelId]?.cancel()
-        activeJobs.remove(modelId)
+        cancelledIds.add(modelId)
+        activeCalls.remove(modelId)?.cancel()
+        activeJobs.remove(modelId)?.cancel()
+        ModelCatalog.byId(modelId)?.let { spec ->
+            updateState(modelId, inspectDiskState(spec))
+        }
     }
 
     suspend fun importLocalFile(modelId: String, uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {

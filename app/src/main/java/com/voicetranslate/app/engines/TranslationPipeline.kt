@@ -2,14 +2,20 @@ package com.voicetranslate.app.engines
 
 import android.content.Context
 import android.media.projection.MediaProjection
+import android.os.Debug
 import android.util.Log
 import com.voicetranslate.app.audio.AudioCaptureController
 import com.voicetranslate.app.audio.VadSegmenter
+import com.voicetranslate.app.core.ApiLogStore
 import com.voicetranslate.app.core.AppSettings
 import com.voicetranslate.app.core.AudioSourceMode
+import com.voicetranslate.app.core.KoreanRomanizer
+import com.voicetranslate.app.core.LlmBackend
+import com.voicetranslate.app.core.RuntimeResourceSnapshot
 import com.voicetranslate.app.core.SettingsRepository
 import com.voicetranslate.app.core.SttEngine
 import com.voicetranslate.app.core.SttEngineType
+import com.voicetranslate.app.core.SubtitleItem
 import com.voicetranslate.app.core.TranscriptStore
 import com.voicetranslate.app.core.TranslationEngine
 import com.voicetranslate.app.core.TranslationEngineType
@@ -27,16 +33,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 data class PipelineUiState(
     val isOverlayActive: Boolean = false,
     val isListening: Boolean = false,
     val isPaused: Boolean = false,
+    val isLocked: Boolean = false,
     val statusMessage: String = "Idle",
     val errorMessage: String? = null,
     val originalText: String = "",
     val translatedText: String = "",
+    val subtitles: List<SubtitleItem> = emptyList(),
     val sttLatencyMs: Long = 0L,
     val translationLatencyMs: Long = 0L,
     val isInternalAudioSilentWarning: Boolean = false,
@@ -48,7 +57,8 @@ class TranslationPipeline(
     private val context: Context,
     private val settingsRepository: SettingsRepository,
     private val modelManager: ModelManager,
-    private val transcriptStore: TranscriptStore
+    private val transcriptStore: TranscriptStore,
+    private val apiLogStore: ApiLogStore
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val audioCapture = AudioCaptureController()
@@ -70,12 +80,18 @@ class TranslationPipeline(
     private val translationEngines: Map<TranslationEngineType, TranslationEngine> = mapOf(
         TranslationEngineType.ML_KIT to MlKitTranslationEngine(),
         TranslationEngineType.WHISPER_DIRECT to WhisperDirectTranslationEngine(),
-        TranslationEngineType.ON_DEVICE_LLM to OnDeviceLlmTranslationEngine(context, modelManager)
+        TranslationEngineType.ON_DEVICE_LLM to OnDeviceLlmTranslationEngine(
+            context,
+            modelManager,
+            settingsRepository,
+            apiLogStore
+        )
     )
 
     private val _state = MutableStateFlow(PipelineUiState())
     val state: StateFlow<PipelineUiState> = _state.asStateFlow()
 
+    private val nextSubId = AtomicLong(1L)
     private var latestSettings = AppSettings()
     private var mediaProjection: MediaProjection? = null
     private var captureJob: Job? = null
@@ -85,9 +101,23 @@ class TranslationPipeline(
             settingsRepository.settingsFlow.collect { settings ->
                 val previous = latestSettings
                 latestSettings = settings
+
+                if (previous.sttEngine != settings.sttEngine ||
+                    previous.translationEngine != settings.translationEngine ||
+                    previous.llmBackend != settings.llmBackend
+                ) {
+                    unloadInactiveEngines(
+                        keepStt = settings.sttEngine,
+                        keepTr = settings.translationEngine,
+                        forceReleaseLlm = previous.llmBackend != settings.llmBackend &&
+                            settings.llmBackend != LlmBackend.ON_DEVICE_MEDIAPIPE
+                    )
+                }
+
                 val restartNeeded = _state.value.isOverlayActive && !_state.value.isPaused && (
                     previous.audioSource != settings.audioSource ||
                         previous.sttEngine != settings.sttEngine ||
+                        previous.sourceLanguage != settings.sourceLanguage ||
                         previous.vadMaxChunkSeconds != settings.vadMaxChunkSeconds ||
                         previous.vadMinSilenceSeconds != settings.vadMinSilenceSeconds
                     )
@@ -139,15 +169,153 @@ class TranslationPipeline(
         captureJob = null
         mediaProjection?.stop()
         mediaProjection = null
+        releaseAllEngines()
         _state.update {
             PipelineUiState(
                 isOverlayActive = false,
                 isListening = false,
                 isPaused = false,
+                isLocked = false,
                 statusMessage = "Stopped",
                 hasInternalAudioToken = false
             )
         }
+    }
+
+    fun clearSubtitles() {
+        _state.update {
+            it.copy(
+                originalText = "",
+                translatedText = "",
+                subtitles = emptyList(),
+                sttLatencyMs = 0L,
+                translationLatencyMs = 0L,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun setLocked(locked: Boolean) {
+        _state.update { it.copy(isLocked = locked) }
+    }
+
+    fun unloadInactiveEngines(
+        keepStt: SttEngineType?,
+        keepTr: TranslationEngineType?,
+        forceReleaseLlm: Boolean = false
+    ) {
+        var released = false
+        for ((engType, eng) in sttEngines) {
+            if (engType != keepStt && eng.isLoaded) {
+                eng.release()
+                released = true
+            }
+        }
+        for ((trType, tr) in translationEngines) {
+            if ((trType != keepTr || (forceReleaseLlm && trType == TranslationEngineType.ON_DEVICE_LLM)) &&
+                tr.isLoaded
+            ) {
+                tr.release()
+                released = true
+            }
+        }
+        if (released) {
+            System.gc()
+        }
+    }
+
+    fun unloadAllModels() {
+        captureJob?.cancel()
+        captureJob = null
+        releaseAllEngines()
+        _state.update { cur ->
+            cur.copy(
+                isListening = false,
+                isPaused = cur.isOverlayActive,
+                isInternalAudioSilentWarning = false,
+                statusMessage = if (cur.isOverlayActive) {
+                    "Paused (Models unloaded)"
+                } else {
+                    "Idle (Models unloaded)"
+                }
+            )
+        }
+    }
+
+    private fun releaseAllEngines() {
+        var released = false
+        for (eng in sttEngines.values) {
+            if (eng.isLoaded) {
+                eng.release()
+                released = true
+            }
+        }
+        for (tr in translationEngines.values) {
+            if (tr.isLoaded) {
+                tr.release()
+                released = true
+            }
+        }
+        if (released) {
+            System.gc()
+        }
+    }
+
+    fun getRuntimeSnapshot(): RuntimeResourceSnapshot {
+        val s = latestSettings
+        val ui = _state.value
+        val activeStt = sttEngines[s.sttEngine]
+        val sttOn = if (s.sttEngine == SttEngineType.ANDROID_SPEECH) {
+            ui.isListening
+        } else {
+            activeStt?.isLoaded == true
+        }
+
+        val (trName, trOn, trDetail) = when (s.translationEngine) {
+            TranslationEngineType.WHISPER_DIRECT -> {
+                if (s.sttEngine.isWhisper) {
+                    Triple("Whisper→EN", sttOn, if (sttOn) "DIRECT" else "OFF")
+                } else {
+                    val mlKitOn = translationEngines[TranslationEngineType.ML_KIT]?.isLoaded == true
+                    Triple("ML Kit (Fallback)", mlKitOn, if (mlKitOn) "ON" else "OFF")
+                }
+            }
+
+            TranslationEngineType.ML_KIT -> {
+                val mlKitOn = translationEngines[TranslationEngineType.ML_KIT]?.isLoaded == true
+                Triple("ML Kit", mlKitOn, if (mlKitOn) "ON" else "OFF")
+            }
+
+            TranslationEngineType.ON_DEVICE_LLM -> {
+                if (s.llmBackend == LlmBackend.ON_DEVICE_MEDIAPIPE) {
+                    val llmOn = translationEngines[TranslationEngineType.ON_DEVICE_LLM]?.isLoaded == true
+                    Triple("MediaPipe LLM", llmOn, if (llmOn) "ON" else "OFF")
+                } else {
+                    Triple(
+                        s.llmBackend.shortLabel,
+                        ui.isListening,
+                        if (ui.isListening) "API" else "READY"
+                    )
+                }
+            }
+        }
+
+        val anyLocalLoaded = sttEngines.values.any { it.isLoaded } ||
+            translationEngines.values.any { it.isLoaded }
+
+        val memInfo = Debug.MemoryInfo()
+        Debug.getMemoryInfo(memInfo)
+        val ramMb = (memInfo.totalPss / 1024).coerceAtLeast(0)
+
+        return RuntimeResourceSnapshot(
+            sttName = s.sttEngine.shortName,
+            sttIsOn = sttOn,
+            trName = trName,
+            trIsOn = trOn,
+            trBadgeDetail = trDetail,
+            anyLocalModelLoaded = anyLocalLoaded,
+            appRamMb = ramMb
+        )
     }
 
     fun switchAudioSource(mode: AudioSourceMode) {
@@ -349,18 +517,23 @@ class TranslationPipeline(
         }
     }
 
-    companion object {
-        fun normalizeSegment(samples: FloatArray): FloatArray {
-            var peak = 0f
-            for (s in samples) {
-                val a = abs(s)
-                if (a > peak) peak = a
-            }
-            if (peak < 0.005f || peak >= 0.75f) return samples
-            val gain = (0.85f / peak).coerceAtMost(6.0f)
-            return FloatArray(samples.size) { i ->
-                (samples[i] * gain).coerceIn(-1f, 1f)
-            }
+    private fun upsertSubtitle(
+        item: SubtitleItem,
+        sttLatencyMs: Long,
+        translationLatencyMs: Long,
+        errorMessage: String?
+    ) {
+        _state.update { cur ->
+            val updated = (cur.subtitles.filterNot { it.id == item.id } + item)
+                .takeLast(MAX_OVERLAY_HISTORY)
+            cur.copy(
+                originalText = item.originalText,
+                translatedText = item.translatedText,
+                subtitles = updated,
+                sttLatencyMs = sttLatencyMs,
+                translationLatencyMs = translationLatencyMs,
+                errorMessage = errorMessage
+            )
         }
     }
 
@@ -370,17 +543,18 @@ class TranslationPipeline(
         alreadyTranslated: Boolean
     ) {
         val current = latestSettings
+        val subId = nextSubId.getAndIncrement()
 
         if (alreadyTranslated) {
-            _state.update {
-                it.copy(
-                    originalText = "(Whisper Direct → English)",
-                    translatedText = originalText,
-                    sttLatencyMs = sttLatencyMs,
-                    translationLatencyMs = 0L,
-                    errorMessage = null
-                )
-            }
+            val item = SubtitleItem(
+                id = subId,
+                originalText = "(Whisper Direct → English)",
+                romanizedText = "",
+                translatedText = originalText,
+                sttLatencyMs = sttLatencyMs,
+                translationLatencyMs = 0L
+            )
+            upsertSubtitle(item, sttLatencyMs, 0L, null)
             transcriptStore.add(
                 originalText = "",
                 translatedText = originalText,
@@ -393,14 +567,26 @@ class TranslationPipeline(
             return
         }
 
-        // Show original transcript immediately while translation runs
-        _state.update {
-            it.copy(
-                originalText = originalText,
-                sttLatencyMs = sttLatencyMs,
-                errorMessage = null
-            )
+        val rom = if (KoreanRomanizer.containsHangul(originalText)) {
+            KoreanRomanizer.romanize(originalText)
+        } else {
+            ""
         }
+
+        // Show Hangul + Romanization immediately while translation runs
+        upsertSubtitle(
+            item = SubtitleItem(
+                id = subId,
+                originalText = originalText,
+                romanizedText = rom,
+                translatedText = "...",
+                sttLatencyMs = sttLatencyMs,
+                translationLatencyMs = 0L
+            ),
+            sttLatencyMs = sttLatencyMs,
+            translationLatencyMs = 0L,
+            errorMessage = null
+        )
 
         val effectiveTrType = if (current.translationEngine == TranslationEngineType.WHISPER_DIRECT &&
             !current.sttEngine.isWhisper
@@ -414,21 +600,26 @@ class TranslationPipeline(
         runCatching {
             translator.translate(originalText, current.sourceLanguage, current.targetLanguage)
         }.onSuccess { tr ->
-            _state.update {
-                it.copy(
+            val fallbackNote = if (current.translationEngine == TranslationEngineType.WHISPER_DIRECT &&
+                !current.sttEngine.isWhisper
+            ) {
+                "Whisper Direct requires Whisper STT; used ML Kit fallback."
+            } else {
+                null
+            }
+            upsertSubtitle(
+                item = SubtitleItem(
+                    id = subId,
                     originalText = originalText,
+                    romanizedText = rom,
                     translatedText = tr.text,
                     sttLatencyMs = sttLatencyMs,
-                    translationLatencyMs = tr.latencyMs,
-                    errorMessage = if (current.translationEngine == TranslationEngineType.WHISPER_DIRECT &&
-                        !current.sttEngine.isWhisper
-                    ) {
-                        "Whisper Direct requires Whisper STT; used ML Kit fallback."
-                    } else {
-                        null
-                    }
-                )
-            }
+                    translationLatencyMs = tr.latencyMs
+                ),
+                sttLatencyMs = sttLatencyMs,
+                translationLatencyMs = tr.latencyMs,
+                errorMessage = fallbackNote
+            )
             transcriptStore.add(
                 originalText = originalText,
                 translatedText = tr.text,
@@ -439,11 +630,35 @@ class TranslationPipeline(
                 audioSource = current.audioSource
             )
         }.onFailure { err ->
-            _state.update {
-                it.copy(
+            upsertSubtitle(
+                item = SubtitleItem(
+                    id = subId,
+                    originalText = originalText,
+                    romanizedText = rom,
                     translatedText = originalText,
-                    errorMessage = err.message ?: "Translation failed"
-                )
+                    sttLatencyMs = sttLatencyMs,
+                    translationLatencyMs = 0L
+                ),
+                sttLatencyMs = sttLatencyMs,
+                translationLatencyMs = 0L,
+                errorMessage = err.message ?: "Translation failed"
+            )
+        }
+    }
+
+    companion object {
+        private const val MAX_OVERLAY_HISTORY = 60
+
+        fun normalizeSegment(samples: FloatArray): FloatArray {
+            var peak = 0f
+            for (s in samples) {
+                val a = abs(s)
+                if (a > peak) peak = a
+            }
+            if (peak < 0.005f || peak >= 0.75f) return samples
+            val gain = (0.85f / peak).coerceAtMost(6.0f)
+            return FloatArray(samples.size) { i ->
+                (samples[i] * gain).coerceIn(-1f, 1f)
             }
         }
     }

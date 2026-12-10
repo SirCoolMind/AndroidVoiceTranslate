@@ -25,6 +25,7 @@ class AndroidSpeechSttEngine(
 ) : SttEngine {
 
     override val type: SttEngineType = SttEngineType.ANDROID_SPEECH
+    override val isLoaded: Boolean = false
 
     override suspend fun initialize(
         language: SupportedLanguage,

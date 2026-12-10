@@ -2,6 +2,7 @@ package com.voicetranslate.app.ui
 
 import android.content.Context
 import android.media.MediaPlayer
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -86,9 +87,8 @@ fun TestLabScreen(
     ) {
         item {
             Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                ),
+                colors = CardDefaults.cardColors(containerColor = StudioTokens.BgSurface),
+                border = BorderStroke(1.dp, StudioTokens.BorderSubtle),
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -145,9 +145,8 @@ fun TestLabScreen(
         items(clips, key = { it.id }) { clip ->
             Card(
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                )
+                colors = CardDefaults.cardColors(containerColor = StudioTokens.BgSurface),
+                border = BorderStroke(1.dp, StudioTokens.BorderSubtle)
             ) {
                 Row(
                     modifier = Modifier
@@ -199,9 +198,8 @@ fun TestLabScreen(
 private fun EngineSummaryCard(summary: EngineBenchmarkSummary) {
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        )
+        colors = CardDefaults.cardColors(containerColor = StudioTokens.BgSurface),
+        border = BorderStroke(1.dp, StudioTokens.BorderSubtle)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(

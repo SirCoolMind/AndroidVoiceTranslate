@@ -20,8 +20,12 @@ class MlKitTranslationEngine : TranslationEngine {
     override val type: TranslationEngineType = TranslationEngineType.ML_KIT
 
     private val mutex = Mutex()
+    @Volatile
     private var translator: Translator? = null
     private var currentPair: Pair<String, String>? = null
+
+    override val isLoaded: Boolean
+        get() = translator != null
 
     override suspend fun initialize(
         source: SupportedLanguage,

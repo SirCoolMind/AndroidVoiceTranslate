@@ -8,6 +8,7 @@ data class SttResult(
 
 interface SttEngine {
     val type: SttEngineType
+    val isLoaded: Boolean
 
     suspend fun initialize(language: SupportedLanguage, directToEnglish: Boolean): Result<Unit>
 

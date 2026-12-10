@@ -22,7 +22,11 @@ class ZipformerKoreanSttEngine(
     override val type: SttEngineType = SttEngineType.ZIPFORMER_KO
 
     private val mutex = Mutex()
+    @Volatile
     private var recognizer: OfflineRecognizer? = null
+
+    override val isLoaded: Boolean
+        get() = recognizer != null
 
     override suspend fun initialize(
         language: SupportedLanguage,
